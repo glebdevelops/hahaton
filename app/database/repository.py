@@ -3,7 +3,7 @@ import json
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from app.core.models import DocumentDetail, DocumentFragment, DocumentSummary, IngestResult
 from app.embeddings import schema as embedding_schema
@@ -66,8 +66,11 @@ class Repository:
         self.path = path
 
     @contextmanager
-    def connection(self):
-        connection = sqlite3.connect(self.path)
+    def connection(self, *, existing: bool = False):
+        if existing:
+            connection = sqlite3.connect(self.path.resolve().as_uri() + "?mode=rw", uri=True)
+        else:
+            connection = sqlite3.connect(self.path)
         try:
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA foreign_keys = ON")
@@ -122,8 +125,14 @@ class Repository:
         with self.connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             existing = connection.execute(
-                "SELECT sha256, parser_version FROM documents WHERE id = ?", (document_id,)
+                "SELECT id, sha256, parser_version FROM documents WHERE directorate = ? AND filename = ?",
+                (directorate, filename),
             ).fetchone()
+            if existing is not None:
+                document_id = existing["id"]
+            elif connection.execute("SELECT 1 FROM documents WHERE id = ?", (document_id,)).fetchone():
+                # A metadata correction can leave the original deterministic ID occupied.
+                document_id = str(uuid4())
             result = "indexed"
             if existing is not None and (existing["sha256"], existing["parser_version"]) == (sha256, PARSER_VERSION):
                 result = "unchanged"
